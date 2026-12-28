@@ -13,7 +13,8 @@ This stack provides a fully isolated, reproducible environment orchestrated via 
 - **Secrets Externalised** — All credentials sourced from `.env` (gitignored); no hardcoded secrets in the compose manifest
 - **Localhost-Bound by Default** — GLPI web interface binds exclusively to `127.0.0.1:8080`, reducing the attack surface on shared hosts and lab environments
 - **Native Healthcheck Gating** — GLPI container waits for MariaDB to pass `healthcheck.sh --connect --innodb_initialized` before starting
-- **One-command Bootstrap** — `make init` creates data directories and deploys the entire stack
+- **One-command Bootstrap** — `make init` checks `.env`, deploys the entire stack and installs GLPI automatically
+- **Official Image** — Uses the image maintained by the GLPI project, pinned to a release branch
 - **Granular Lifecycle Management** — Makefile targets for `up`, `down`, `restart`, `logs`, `status`, and `clean`
 - **Timezone-Aware** — Configurable via `TIMEZONE` environment variable (default: `Europe/Madrid`)
 - **Compose Lint Compliance** — Clean `docker compose config` validation; no warnings on orphan or dependency resolution
@@ -25,9 +26,9 @@ This stack provides a fully isolated, reproducible environment orchestrated via 
 
 | Component         | Technology                           |
 |-------------------|--------------------------------------|
-| **Web App** | GLPI (`diouxx/glpi:latest`)          |
+| **Web App** | GLPI (`glpi/glpi:12.0`)          |
 | **Database** | MariaDB 10.11                        |
-| **Orchestration** | Docker Compose (v3.8)                |
+| **Orchestration** | Docker Compose v2                    |
 | **Automation** | GNU Make >= 4.0                      |
 | **Secret Mgmt** | `.env` file (externalised)           |
 
@@ -42,7 +43,7 @@ flowchart LR
     U["👤 User / Agent"] -->|"HTTP :8080<br/>(loopback)"| G["🌐 GLPI Web Container"]
     G -->|"TCP :3306<br/>mariadb DNS"| M["🔐 MariaDB Container"]
     M -->|"Result sets"| G
-    G -->|"Session / plugins<br/>read & write"| V1["📁 glpi_data Volume<br/>./glpi_data"]
+    G -->|"Session / plugins<br/>read & write"| V1["📁 glpi_data Volume<br/>(named volume)"]
     M -->|"InnoDB persistence"| V2["📁 db_data Volume<br/>./db_data"]
     G -->|"HTML / JSON"| U
 ```
@@ -139,7 +140,7 @@ graph TB
     end
 
     subgraph L4["Layer 4 — Storage"]
-        VG["Host Bind Mount<br/>./glpi_data<br/>→ /var/www/html/glpi<br/>Type: application"]
+        VG["Named Volume<br/>glpi_data<br/>→ /var/glpi<br/>Type: application"]
         VD["Host Bind Mount<br/>./db_data<br/>→ /var/lib/mysql<br/>Type: database"]
     end
 
@@ -167,7 +168,7 @@ graph TB
 | **Access** | Docker bridge network, host port 127.0.0.1:8080 | Routes external traffic into the container namespace; loopback binding blocks remote access |
 | **Web Application** | Apache 2.4, PHP 8.x with extensions, GLPI engine, community plugins | Serves the web UI, executes business logic (tickets, inventory, reporting), applies middleware |
 | **Persistence** | MariaDB 10.11, InnoDB storage engine | Stores all relational data: users, tickets, computers, software licenses, configurations |
-| **Storage** | Host bind mounts (`./glpi_data`, `./db_data`) | Preserves state across container restarts and rebuilds; gitignored to prevent credential leakage |
+| **Storage** | Named volume (`glpi_data`) and host bind mount (`./db_data`) | Preserves state across container restarts and rebuilds; gitignored to prevent credential leakage |
 
 ---
 
@@ -181,7 +182,7 @@ This stack consumes pre-built Docker images, so the "build" phase is a pull-and-
 flowchart LR
     A["make init"] --> B["docker compose up -d"]
     B --> C{"Image cached<br/>locally?"}
-    C -->|"No"| D["Pull from Docker Hub<br/>mariadb:10.11<br/>diouxx/glpi:latest"]
+    C -->|"No"| D["Pull from Docker Hub<br/>mariadb:10.11<br/>glpi/glpi:12.0"]
     C -->|"Yes"| E["Use local layer cache"]
     D --> E
     E --> F["Create glpi_default<br/>bridge network"]
@@ -200,7 +201,7 @@ stateDiagram-v2
     state "Apache Initialisation<br/>mod_php, virtual hosts" as A
     state "PHP Extension Load<br/>mysqli, gd, session, json, xml" as P
     state "DB Connection Test<br/>TCP :3306 → mariadb" as D
-    state "Web Installer<br/>(first boot only)" as I
+    state "Automatic Install<br/>(first boot only)" as I
     state "Steady State<br/>GLPI login portal" as H
     state "CrashLoopBackOff" as C
 
@@ -210,7 +211,7 @@ stateDiagram-v2
     P --> D: PHP connects to mariadb:3306
 
     D --> I: No glpidb schema found
-    I --> H: Web installer completed
+    I --> H: Installation completed
     D --> H: Existing schema detected
 
     H --> C: Unrecoverable error<br/>(OOM, config corruption)
@@ -228,10 +229,10 @@ stateDiagram-v2
 | `docker-compose.yml` | Compose manifest | Declares the two services (`mariadb`, `glpi`) with healthcheck gating, environment injection, volume mounting, and loopback port binding |
 | `Makefile` | Build automation | GNU Make wrapper around Compose; provides `init`, `up`, `down`, `restart`, `logs`, `status`, `logs-db`, `logs-web`, and `clean` targets with coloured output |
 | `.env.example` | Environment template | Template for externalised secrets (`MARIADB_ROOT_PASSWORD`, `MARIADB_PASSWORD`, `TIMEZONE`); safe to commit |
-| `.gitignore` | Git exclusion rules | Prevents `.env`, `db_data/`, `glpi_data/`, IDE artifacts, and log files from being tracked |
+| `.gitignore` | Git exclusion rules | Prevents `.env`, `db_data/`, the old `glpi_data/`, IDE artifacts, and log files from being tracked |
 | `README.md` | Documentation | This file — architecture guide, configuration reference, and operational manual |
 | `db_data/` | Directory (auto) | MariaDB InnoDB data directory. Created on first `make init`. **Do not modify manually.** Gitignored. |
-| `glpi_data/` | Directory (auto) | GLPI application runtime files: plugins, uploaded documents, sessions, cached templates. Created on first `make init`. Gitignored. |
+| `glpi_data` | Named volume | GLPI configuration, encryption key, uploaded documents, logs and marketplace plugins (`/var/glpi`). |
 
 ---
 
@@ -248,7 +249,7 @@ stateDiagram-v2
 ```bash
 # 1. Clone the repository
 git clone git@github.com:Selio30/imagenesDocker.git
-cd imagenesDocker/GLPI
+cd imagenesDocker/Gestion_e_Infraestructura/GLPI
 
 # 2. Create the environment file from the safe template
 cp .env.example .env
@@ -258,7 +259,7 @@ cp .env.example .env
 #    - MARIADB_PASSWORD      (change the default)
 #    - TIMEZONE              (optional, defaults to Europe/Madrid)
 
-# 4. Deploy the stack — creates data dirs and starts containers
+# 4. Deploy the stack — it refuses to start while the default passwords are in place
 make init
 
 # 5. Confirm both services are healthy
@@ -267,11 +268,30 @@ make status
 
 The GLPI web interface is now available at [http://localhost:8080](http://localhost:8080).
 
-> **First-time setup:** Complete the GLPI web installer with the database credentials declared in your `.env`:
-> - **SQL Server:** `mariadb` (Docker internal DNS)
-> - **SQL User:** `glpi_user`
-> - **SQL Password:** *(value of `MARIADB_PASSWORD`)*
-> - **Database:** `glpidb`
+> **First login:** GLPI installs itself on the first start, with no web wizard. It creates the default accounts `glpi`, `tech`, `normal` and `post-only`, whose password is the same as the user name (`postonly` for the last one). **Change them or disable them before giving anyone access.**
+
+### Migrating from the `diouxx/glpi` image
+
+Earlier versions of this stack used a community image that kept the whole application in `./glpi_data`. The official image stores only the data, in a named volume.
+
+1. Back up the database and the old directory while the previous version is still running:
+
+   ```bash
+   docker compose -p glpi exec -T mariadb sh -c 'mariadb-dump -uroot -p"$MARIADB_ROOT_PASSWORD" "$MARIADB_DATABASE"' > glpi_backup.sql
+   sudo tar czf glpi_data_backup.tar.gz glpi_data
+   make down
+   ```
+
+2. Update the repository and copy the configuration, the encryption key and the documents into the new volume:
+
+   ```bash
+   docker compose -p glpi run --rm --no-deps --user root \
+     -v "$PWD/glpi_data:/old:ro" --entrypoint sh glpi \
+     -c 'cp -a /old/config /old/files /old/marketplace /var/glpi/ && chown -R www-data:www-data /var/glpi'
+   ```
+
+3. Run `make up`. GLPI updates the database schema on start; follow it with `make logs-web`.
+4. Reinstall your plugins from the marketplace, in versions compatible with the new GLPI.
 
 ---
 
@@ -287,7 +307,9 @@ All sensitive configuration is externalised. Copy `.env.example` to `.env` and p
 | `MARIADB_DATABASE`        | `glpidb`                 | GLPI database name             |
 | `MARIADB_USER`            | `glpi_user`              | GLPI application database user |
 | `MARIADB_PASSWORD`        | `cambiame_glpi_password` | GLPI application password      |
-| `TIMEZONE`                | `Europe/Madrid`          | Application time zone          |
+| `TIMEZONE`                | `Europe/Madrid`          | Container time zone            |
+| `GLPI_VERSION`            | `12.0`                   | GLPI release branch            |
+| `GLPI_PORT`               | `8080`                   | Host port for the web interface |
 
 > The `.env` file is excluded from version control (`.gitignore`). Only `.env.example` — which contains placeholder values — is committed.
 
@@ -295,14 +317,16 @@ All sensitive configuration is externalised. Copy `.env.example` to `.env` and p
 
 | Host Address | Host Port | Container Port | Service |
 |--------------|-----------|----------------|---------|
-| `127.0.0.1`  | `8080`    | `80`           | GLPI    |
+| `127.0.0.1`  | `GLPI_PORT` (`8080`) | `80` | GLPI    |
+
+NocoDB also uses port `8080` by default. Change one of them if both run on the same host.
 
 ### Persistent Volumes
 
-| Host Path      | Container Path          | Owner   |
+| Source         | Container Path          | Owner   |
 |----------------|-------------------------|---------|
 | `./db_data`    | `/var/lib/mysql`        | MariaDB |
-| `./glpi_data`  | `/var/www/html/glpi`    | GLPI    |
+| `glpi_data` (named volume) | `/var/glpi` | GLPI    |
 
 ### Healthcheck (MariaDB)
 
@@ -324,7 +348,7 @@ The GLPI service uses `depends_on: mariadb: condition: service_healthy` to guara
 | Command        | Description                                |
 |----------------|--------------------------------------------|
 | `make help`    | Display available commands and services    |
-| `make init`    | Create data directories and deploy stack   |
+| `make init`    | Check `.env` and deploy the stack          |
 | `make up`      | Start all containers (detached)            |
 | `make down`    | Stop and remove all containers             |
 | `make restart` | Restart all services                       |
@@ -354,8 +378,9 @@ make up
 # Full teardown (preserves data)
 make clean
 
-# Complete reset (destroys volumes)
-rm -rf db_data glpi_data
+# Complete reset (destroys all data)
+docker compose -p glpi down -v
+sudo rm -rf db_data
 ```
 
 ---

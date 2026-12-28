@@ -11,7 +11,7 @@ YELLOW := \033[0;33m
 RED := \033[0;31m
 NC := \033[0m
 
-.PHONY: help check-env init up down restart status logs clean reload
+.PHONY: help check-env init up down restart status logs clean validate reload refresh-lists
 
 help:
 	@echo "$(CYAN)=========================================="
@@ -46,12 +46,18 @@ status: ## Muestra el estado del servicio
 logs: ## Muestra los logs en tiempo real
 	@docker compose -f $(COMPOSE_FILE) -p $(PROJECT_NAME) logs -f --tail=50
 
-reload: ## Recarga la configuración sin reiniciar el contenedor
-	@echo "$(CYAN)Enviando señal para recargar config.yml...$(NC)"
-	@if curl -s -f -X POST http://127.0.0.1:4000/api/blocking/reload; then \
-		echo "\n$(GREEN)✓ Configuración recargada exitosamente$(NC)"; \
+validate: check-env ## Comprueba que config.yml es correcto
+	@docker compose -f $(COMPOSE_FILE) -p $(PROJECT_NAME) run --rm --no-deps blocky validate --config /app/config.yml
+
+reload: validate ## Aplica los cambios de config.yml (lo valida antes y reinicia el contenedor)
+	@docker compose -f $(COMPOSE_FILE) -p $(PROJECT_NAME) restart blocky
+	@echo "$(GREEN)✓ Configuración aplicada$(NC)"
+
+refresh-lists: ## Vuelve a descargar las listas de bloqueo sin reiniciar
+	@if curl -s -f -X POST http://127.0.0.1:4000/api/lists/refresh > /dev/null; then \
+		echo "$(GREEN)✓ Listas actualizadas$(NC)"; \
 	else \
-		echo "\n$(RED)❌ Error al recargar la configuración (revisa que el contenedor esté corriendo)$(NC)"; \
+		echo "$(RED)❌ No se pudieron actualizar las listas (revisa que el contenedor esté corriendo)$(NC)"; \
 		exit 1; \
 	fi
 

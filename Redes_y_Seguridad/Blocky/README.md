@@ -11,10 +11,11 @@
 - **Ad & Tracker Blocking** — Community-maintained denylists (StevenBlack, Disconnect.me) are refreshed automatically; an allowlist prevents false positives.
 - **Zero-IP Blocking** — Blocked domains resolve to `0.0.0.0` (`blockType: zeroIp`), instantly breaking connections for ads and trackers.
 - **Intelligent DNS Caching** — Configurable TTL (5–30 min) with prefetching: popular entries are refreshed before they expire.
-- **Hot-Reload API** — Configuration changes take effect immediately without container restart via `POST /api/blocking/reload`.
+- **Safe Reload** — `make reload` validates `config.yml` before restarting the container, so a typo never takes the resolver down.
+- **On-Demand List Refresh** — `make refresh-lists` downloads the blocklists again without a restart (`POST /api/lists/refresh`).
 - **Custom LAN DNS** — Replace `/etc/hosts` across the entire network with declarative YAML mappings (`home.lan`, `proxmox.lan`, etc.).
 - **GitOps Deployment** — Full lifecycle managed through a `Makefile`; `.env` and `config.yml` are the single source of truth.
-- **Code Quality & Security** — YAML configuration linted for correctness; Docker image pinned to a specific version (`v0.24`); no exposed secrets in version control.
+- **Code Quality & Security** — YAML configuration linted for correctness; Docker image pinned to a specific version (`v0.39.0`); no exposed secrets in version control.
 
 ---
 
@@ -23,12 +24,12 @@
 | Component           | Technology                                     |
 |---------------------|------------------------------------------------|
 | DNS Proxy           | [Blocky](https://github.com/0xERR0R/blocky)    |
-| Container Runtime   | Docker & Docker Compose v3.8                   |
+| Container Runtime   | Docker & Docker Compose v2                   |
 | Upstream Protocol   | DNS-over-TLS (DoT) via `tcp-tls`               |
 | Configuration       | YAML (GitOps — read-only mount)                |
 | Secrets Management  | `.env` file (`.gitignore`-protected)           |
 | Orchestration       | GNU Make                                       |
-| Monitoring / Reload | HTTP REST API on port `4000`                   |
+| Monitoring / Lists  | HTTP REST API on port `4000`                   |
 
 ---
 
@@ -94,10 +95,10 @@ sequenceDiagram
         Dev->>Git: git push (updated config.yml)
         Host->>Git: git pull
         Host->>Make: make reload
-        Make->>Blocky: curl -X POST /api/blocking/reload
+        Make->>Blocky: blocky validate config.yml
+        Make->>Blocky: docker compose restart
         Blocky->>Lists: Fetch latest denylists (HTTP)
         Lists-->>Blocky: Updated block rules
-        Blocky-->>Host: 200 OK — config reloaded
     end
 
     rect rgb(255, 240, 240)
@@ -105,7 +106,7 @@ sequenceDiagram
         Host->>Blocky: A query: doubleclick.net
         Blocky->>Lists: Match denylists?
         Lists-->>Blocky: ✅ Blocked
-        Blocky-->>Host: 0.0.0.0 (NXDOMAIN)
+        Blocky-->>Host: 0.0.0.0
     end
 
     rect rgb(240, 255, 240)
@@ -124,7 +125,7 @@ sequenceDiagram
 
 Three key observations from the workflow:
 
-1. **GitOps-first design** — The `make reload` command triggers a hot reload via Blocky's HTTP API (`:4000/api/blocking/reload`), which fetches fresh blocklists from their remote URLs without any container restart.
+1. **GitOps-first design** — Blocky reads `config.yml` only at startup. `make reload` validates the file and then restarts the container, which takes a few seconds.
 2. **Zero-trust filtering** — Every domain passes through the denylist gate before anything else. Even if a previous query was cached, the filter is re-evaluated on every request.
 3. **Parallel upstream resolution** — Blocky sends the query to all DoT upstreams simultaneously (`parallel_best` strategy). The first valid response wins, providing resilience against individual resolver failures and minimising latency.
 
@@ -150,11 +151,11 @@ graph TB
 
         subgraph Orchestration["📁 Orchestration Layer"]
             Compose["docker-compose.yml<br/>Service definition,<br/>ports, volumes, restart"]
-            Makefile["Makefile<br/>Lifecycle automation<br/>(init, up, logs, reload)"]
+            Makefile["Makefile<br/>Lifecycle automation<br/>(init, up, logs, reload,<br/>refresh-lists)"]
         end
 
         subgraph Runtime["📁 Runtime Layer"]
-            BlockyApp["Blocky DNS Container<br/>(spx01/blocky:v0.24)"]
+            BlockyApp["Blocky DNS Container<br/>(spx01/blocky:v0.39.0)"]
             Port53["Port 53<br/>TCP / UDP"]
             Port4000["Port 4000<br/>HTTP REST API"]
         end
@@ -212,7 +213,7 @@ graph TB
 Since this project uses the official pre-built `spx01/blocky` image, there is no local Dockerfile. The "build" equates to image acquisition and configuration assembly:
 
 ```
-1. Pull image   → docker pull spx01/blocky:v0.24  (pinned via BLOCKY_VERSION)
+1. Pull image   → docker pull spx01/blocky:v0.39.0  (pinned via BLOCKY_VERSION)
 2. Validate env → make check-env  (ensures .env exists from .env.example)
 3. Mount config → docker-compose.yml maps ./config.yml → /app/config.yml (ro)
 4. Map ports    → Host :53 → Container :53  |  Host :4000 → Container :4000
@@ -251,7 +252,7 @@ Once the container starts, Blocky follows this initialisation sequence before se
 │                                                          │
 │  6. Bind listeners                                       │
 │     ├── DNS:  port 53 TCP+UDP   ← CLIENT TRAFFIC        │
-│     └── HTTP: port 4000 TCP     ← ADMIN / RELOAD API     │
+│     └── HTTP: port 4000 TCP     ← ADMIN API              │
 │                                                          │
 │  7. Log ready state & enter event loop                   │
 │     └── Serve queries | Maintain cache | Serve API       │
@@ -271,7 +272,7 @@ The `unless-stopped` restart policy ensures the container automatically recovers
 | `.gitignore`        | Prevents `.env`, IDE artifacts, swap files, and logs from polluting version control.                   |
 | `config.yml`        | Sole Blocky configuration — upstreams, blocking rules, caching, custom DNS, ports, and logging.       |
 | `docker-compose.yml`| Declares the Blocky service: image, ports (53, 4000), volumes (`config.yml` mounted read-only), env.   |
-| `Makefile`          | Automation layer with targets: `init`, `up`, `down`, `restart`, `status`, `logs`, `reload`, `clean`.   |
+| `Makefile`          | Automation layer with targets: `init`, `up`, `down`, `restart`, `status`, `logs`, `validate`, `reload`, `refresh-lists`, `clean`. |
 | `README.md`         | This document — architectural overview, setup guide, and operational reference.                        |
 
 ---
@@ -321,7 +322,9 @@ docker compose -p blocky-dns up -d
 | `make restart`| Restart the container                                |
 | `make status` | Show container status (`docker compose ps`)          |
 | `make logs`   | Tail the last 50 log lines in real time              |
-| `make reload` | Hot-reload `config.yml` via the HTTP API             |
+| `make validate` | Check that `config.yml` is correct                 |
+| `make reload` | Validate `config.yml` and restart to apply it        |
+| `make refresh-lists` | Download the blocklists again without a restart |
 | `make clean`  | Stop and remove orphaned containers                  |
 
 ### Smoke Test
@@ -351,7 +354,7 @@ dig @localhost doubleclick.net
 TZ=Europe/Madrid
 
 # Pinned Blocky release (avoid "latest" in production)
-BLOCKY_VERSION=v0.24
+BLOCKY_VERSION=v0.39.0
 ```
 
 > **Security note:** `.env` is listed in `.gitignore`. Never commit real credentials. Use `.env.example` as the template for new deployments.
@@ -368,12 +371,18 @@ BLOCKY_VERSION=v0.24
 | `ports`           | DNS (53) and HTTP API (4000) listeners                |
 | `log`             | Log level, format, and timestamping                   |
 
-Changes take effect immediately via:
+Apply your changes with:
 
 ```bash
 make reload
+```
+
+To refresh only the blocklists, without a restart:
+
+```bash
+make refresh-lists
 # Or directly:
-curl -X POST http://localhost:4000/api/blocking/reload
+curl -X POST http://localhost:4000/api/lists/refresh
 ```
 
 ---
@@ -383,7 +392,7 @@ curl -X POST http://localhost:4000/api/blocking/reload
 - **DoT Encryption** — Upstream queries are never sent in plaintext.
 - **Bootstrap DNS** — Hardcoded fallback resolvers (`1.1.1.1`, `9.9.9.9`) ensure Blocky can always resolve upstream hostnames, even if the system DNS is compromised or misconfigured.
 - **Read-Only Config Mount** — The container cannot modify `config.yml`; all changes flow through Git, enforcing auditability.
-- **Pinned Version** — `BLOCKY_VERSION=v0.24` eliminates surprise breaking changes from `latest`.
+- **Pinned Version** — `BLOCKY_VERSION=v0.39.0` eliminates surprise breaking changes from `latest`. If you already have a `.env`, update the version there too.
 - **Restart Policy** — `unless-stopped` ensures the DNS resolver survives host reboots.
 
 ---

@@ -18,14 +18,20 @@ services:
         max-file: "3"
 
   glpi:
-    # Intentionally using :latest to track community image updates
-    image: diouxx/glpi:latest
+    # Imagen oficial. Fijar la rama evita saltos de versión mayor: GLPI migra la base de datos solo al arrancar
+    image: glpi/glpi:${GLPI_VERSION:-12.0}
     ports:
-      - "127.0.0.1:8080:80" # Bloqueado a localhost por seguridad
+      - "127.0.0.1:${GLPI_PORT:-8080}:80" # Bloqueado a localhost por seguridad
     environment:
-      - TIMEZONE=${TIMEZONE:-Europe/Madrid}
+      - TZ=${TIMEZONE:-Europe/Madrid}
+      - GLPI_DB_HOST=mariadb
+      - GLPI_DB_PORT=3306
+      - GLPI_DB_NAME=${MARIADB_DATABASE:?define MARIADB_DATABASE en .env}
+      - GLPI_DB_USER=${MARIADB_USER:?define MARIADB_USER en .env}
+      - GLPI_DB_PASSWORD=${MARIADB_PASSWORD:?define MARIADB_PASSWORD en .env}
     volumes:
-      - ./glpi_data:/var/www/html/glpi
+      # Volumen con nombre: la imagen no corre como root y no podría escribir en una carpeta del host
+      - glpi_data:/var/glpi
     depends_on:
       mariadb:
         condition: service_healthy
@@ -35,3 +41,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  glpi_data:

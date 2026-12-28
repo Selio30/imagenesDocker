@@ -1,22 +1,22 @@
 services:
   pihole-primary:
-    image: pihole/pihole:latest
-    env_file:
-      - .env
+    image: pihole/pihole:${PIHOLE_TAG:-2026.12.0}
     environment:
       TZ: 'Europe/Madrid'
-      WEBPASSWORD: '${WEBPASSWORD_PRIMARY}'
+      # Pi-hole v6: sustituye a la antigua WEBPASSWORD
+      FTLCONF_webserver_api_password: '${WEBPASSWORD_PRIMARY:?define WEBPASSWORD_PRIMARY en .env}'
     volumes:
       - './primary/etc-pihole:/etc/pihole'
-      - './primary/etc-dnsmasq.d:/etc/dnsmasq.d'
     networks:
       pihole_macvlan:
         ipv4_address: ${PIHOLE_PRIMARY_IP}
+      pihole_sync:
     healthcheck:
       test: ["CMD", "dig", "+short", "pi.hole", "@127.0.0.1"]
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 60s
     restart: unless-stopped
     logging:
       driver: "json-file"
@@ -25,23 +25,23 @@ services:
         max-file: "3"
 
   pihole-secondary:
-    image: pihole/pihole:latest
-    env_file:
-      - .env
+    image: pihole/pihole:${PIHOLE_TAG:-2026.12.0}
     environment:
       TZ: 'Europe/Madrid'
-      WEBPASSWORD: '${WEBPASSWORD_SECONDARY}'
+      # Pi-hole v6: sustituye a la antigua WEBPASSWORD
+      FTLCONF_webserver_api_password: '${WEBPASSWORD_SECONDARY:?define WEBPASSWORD_SECONDARY en .env}'
     volumes:
       - './secondary/etc-pihole:/etc/pihole'
-      - './secondary/etc-dnsmasq.d:/etc/dnsmasq.d'
     networks:
       pihole_macvlan:
         ipv4_address: ${PIHOLE_SECONDARY_IP}
+      pihole_sync:
     healthcheck:
       test: ["CMD", "dig", "+short", "pi.hole", "@127.0.0.1"]
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 60s
     restart: unless-stopped
     logging:
       driver: "json-file"
@@ -49,16 +49,17 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  orbital-sync:
-    image: mattwebbio/orbital-sync:latest
-    env_file:
-      - .env
+  nebula-sync:
+    image: ghcr.io/lovelaze/nebula-sync:${NEBULA_SYNC_TAG:-v0.11.3}
     environment:
-      - PRIMARY_HOST_BASE_URL=http://${PIHOLE_PRIMARY_IP}
-      - PRIMARY_HOST_PASSWORD=${WEBPASSWORD_PRIMARY}
-      - SECONDARY_HOST_1_BASE_URL=http://${PIHOLE_SECONDARY_IP}
-      - SECONDARY_HOST_1_PASSWORD=${WEBPASSWORD_SECONDARY}
-      - INTERVAL_MINUTES=${SYNC_INTERVAL_MINUTES}
+      TZ: 'Europe/Madrid'
+      PRIMARY: 'http://pihole-primary|${WEBPASSWORD_PRIMARY}'
+      REPLICAS: 'http://pihole-secondary|${WEBPASSWORD_SECONDARY}'
+      FULL_SYNC: 'true'
+      RUN_GRAVITY: 'true'
+      CRON: '${SYNC_CRON:-0 * * * *}'
+    networks:
+      - pihole_sync
     depends_on:
       pihole-primary:
         condition: service_healthy
@@ -80,3 +81,7 @@ networks:
       config:
         - subnet: ${MACVLAN_SUBNET}
           gateway: ${MACVLAN_GATEWAY}
+  # Red privada para la sincronización: un contenedor en bridge no llega a las IPs macvlan de su propio host.
+  # Al ser interna, los Pi-hole siguen saliendo a Internet por la macvlan.
+  pihole_sync:
+    internal: true

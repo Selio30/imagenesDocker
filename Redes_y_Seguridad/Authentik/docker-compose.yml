@@ -22,27 +22,11 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  redis:
-    image: redis:7-alpine
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "redis-cli ping | grep PONG"]
-      start_period: 20s
-      interval: 30s
-      retries: 5
-      timeout: 3s
-    volumes:
-      - ./data/redis:/data
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "10m"
-        max-file: "3"
-
   server:
-    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-latest}
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2026.11.1}
     restart: unless-stopped
     command: server
+    shm_size: 512mb
     healthcheck:
       test: ["CMD-SHELL", "ak healthcheck"]
       start_period: 60s
@@ -50,14 +34,13 @@ services:
       retries: 5
       timeout: 10s
     environment:
-      AUTHENTIK_REDIS__HOST: redis
       AUTHENTIK_POSTGRESQL__HOST: postgresql
       AUTHENTIK_POSTGRESQL__USER: ${PG_USER:-authentik}
       AUTHENTIK_POSTGRESQL__NAME: ${PG_DB:-authentik}
       AUTHENTIK_POSTGRESQL__PASSWORD: ${PG_PASS:?PG_PASS is required}
       AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:?AUTHENTIK_SECRET_KEY is required}
     volumes:
-      - ./data/media:/media
+      - ./data/storage:/data
       - ./data/certs:/certs
       - ./data/custom-templates:/templates
     env_file:
@@ -68,8 +51,6 @@ services:
     depends_on:
       postgresql:
         condition: service_healthy
-      redis:
-        condition: service_healthy
     logging:
       driver: "json-file"
       options:
@@ -77,9 +58,10 @@ services:
         max-file: "3"
 
   worker:
-    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-latest}
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2026.11.1}
     restart: unless-stopped
     command: worker
+    shm_size: 512mb
     healthcheck:
       test: ["CMD-SHELL", "ak healthcheck"]
       start_period: 30s
@@ -87,24 +69,21 @@ services:
       retries: 5
       timeout: 10s
     environment:
-      AUTHENTIK_REDIS__HOST: redis
       AUTHENTIK_POSTGRESQL__HOST: postgresql
       AUTHENTIK_POSTGRESQL__USER: ${PG_USER:-authentik}
       AUTHENTIK_POSTGRESQL__NAME: ${PG_DB:-authentik}
-      AUTHENTIK_POSTGRESQL__PASSWORD: ${PG_PASS}
-      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY}
-    user: root 
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${PG_PASS:?PG_PASS is required}
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:?AUTHENTIK_SECRET_KEY is required}
+    user: root
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - ./data/media:/media
+      - ./data/storage:/data
       - ./data/certs:/certs
       - ./data/custom-templates:/templates
     env_file:
       - .env
     depends_on:
       postgresql:
-        condition: service_healthy
-      redis:
         condition: service_healthy
     logging:
       driver: "json-file"

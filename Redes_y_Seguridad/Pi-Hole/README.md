@@ -1,6 +1,6 @@
 # Pi-Hole HA — Network-Wide DNS Sinkhole & High Availability Stack
 
-Production-grade Docker deployment of **Pi-Hole** in a **High Availability (HA)** topology. This stack deploys two isolated Pi-hole instances synchronized automatically via **Orbital Sync**. It intercepts and discards queries to advertising, tracking, and malware domains at the network perimeter. Zero client-side configuration required — every device on the LAN is protected implicitly once the gateway advertises the Pi-Hole resolvers.
+Production-grade Docker deployment of **Pi-Hole** in a **High Availability (HA)** topology. This stack deploys two isolated Pi-hole instances synchronized automatically via **Nebula Sync**. It intercepts and discards queries to advertising, tracking, and malware domains at the network perimeter. Zero client-side configuration required — every device on the LAN is protected implicitly once the gateway advertises the Pi-Hole resolvers.
 
 ---
 
@@ -8,11 +8,11 @@ Production-grade Docker deployment of **Pi-Hole** in a **High Availability (HA)*
 
 - **True High Availability** — Primary and Secondary DNS servers running independently on the same physical host. If one container updates or restarts, the network retains DNS resolution.
 - **Macvlan Networking** — Direct Layer-2 network access for Pi-hole containers, eliminating Docker NAT overhead and port 53 mapping conflicts. Each Pi-hole gets its own physical LAN IP.
-- **Automated HA Synchronization** — Orbital Sync mirrors configurations (gravity lists, local DNS, whitelists/blacklists) from Primary to Secondary automatically.
+- **Automated HA Synchronization** — Nebula Sync mirrors configurations (gravity lists, local DNS, whitelists/blacklists) from Primary to Secondary automatically.
 - **Network-Wide Implicit Protection** — Blocks advertisements, trackers, and telemetry domains for all connected devices without per-device agents.
 - **DNS Query Caching** — Reduces upstream DNS latency and external egress by caching resolved records via FTLDNS.
 - **Comprehensive Query Logging** — Persistent, searchable history of every DNS transaction with per-client breakdown in SQLite.
-- **Web-Based Administration Dashboard** — Feature-rich PHP/Lighttpd interface at `/admin`. Administrators only need to log into the Primary instance; the Secondary is maintained entirely by the sync agent.
+- **Web-Based Administration Dashboard** — Feature-rich interface at `/admin`. Administrators only need to log into the Primary instance; the Secondary is maintained entirely by the sync agent.
 - **Makefile-Driven Automation** — Idempotent targets for initialization, Macvlan discovery (`network-check`), deployment, and log streaming.
 - **Credential Isolation** — Sensitive parameters (`WEBPASSWORD_PRIMARY`, IPs, Subnets) are externalized to a git-ignored `.env` file.
 - **Code Quality Assurance** — The repository enforces rigorous standards through Makefile pre-flight validation. For any Python-based extensions, Pylint > 9.5 and Bandit security linting are mandated as quality gates.
@@ -23,10 +23,10 @@ Production-grade Docker deployment of **Pi-Hole** in a **High Availability (HA)*
 
 | Technology | Purpose | Version / Source |
 |---|---|---|
-| **Pi-Hole** | DNS sinkhole engine (FTLDNS + Lighttpd + PHP) | `pihole/pihole:latest` |
-| **Orbital Sync** | HA Orchestrator syncing Primary to Secondary | `mattwebbio/orbital-sync:latest` |
+| **Pi-Hole** | DNS sinkhole engine (FTLDNS) | `pihole/pihole:2026.12.0` (v6) |
+| **Nebula Sync** | HA Orchestrator syncing Primary to Secondary | `ghcr.io/lovelaze/nebula-sync:v0.11.3` |
 | **FTLDNS** | Embedded DNS resolver, DHCP server, and query logging | Bundled with Pi-Hole |
-| **Lighttpd + PHP** | Lightweight web server powering the admin dashboard | Bundled with Pi-Hole |
+| **FTL web server** | Embedded web server and REST API for the admin dashboard | Bundled with Pi-Hole |
 | **SQLite** | Embedded database for query history and long-term stats | Bundled with Pi-Hole |
 | **Docker Engine** | Container runtime with `macvlan` driver | 24.0+ |
 | **Docker Compose V2** | Declarative service orchestration | `docker compose` plugin |
@@ -36,7 +36,7 @@ Production-grade Docker deployment of **Pi-Hole** in a **High Availability (HA)*
 
 ## 🚶 Diagram Walkthrough
 
-The following flowchart illustrates the **high-level operational flow** of the HA deployment, from initial user setup through DNS resolution and Orbital synchronization.
+The following flowchart illustrates the **high-level operational flow** of the HA deployment, from initial user setup through DNS resolution and Nebula synchronization.
 
 ```mermaid
 flowchart TD
@@ -50,7 +50,7 @@ flowchart TD
     
     H --> P1["🟢 Primary Pi-hole Booted"]
     H --> P2["🟡 Secondary Pi-hole Booted"]
-    H --> OS["🔄 Orbital Sync Booted"]
+    H --> OS["🔄 Nebula Sync Booted"]
 
     P1 --- I{"Inbound DNS Query<br/>Port 53/udp"}
     P2 --- I
@@ -64,7 +64,7 @@ flowchart TD
     N --> P["✅ Response to client"]
     O --> P
 
-    OS -->|"Every 5 minutes"| SYNC{"API Sync"}
+    OS -->|"Every hour (SYNC_CRON)"| SYNC{"API Sync"}
     SYNC -->|"1. Read config"| P1
     SYNC -->|"2. Overwrite config"| P2
 
@@ -87,7 +87,7 @@ sequenceDiagram
     participant PiPrimary as Pi-Hole Primary
     participant PiSecondary as Pi-Hole Secondary
     participant Upstream as Upstream DNS
-    participant Sync as Orbital Sync
+    participant Sync as Nebula Sync
 
     Note over Client,Sync: === PHASE 1: DNS QUERY — BLOCKED DOMAIN ===
 
@@ -112,11 +112,11 @@ sequenceDiagram
     PiPrimary->>PiPrimary: Persist to gravity.db
     PiPrimary-->>Admin: Success
 
-    Note over Client,Sync: === PHASE 4: ORBITAL SYNCHRONIZATION ===
+    Note over Client,Sync: === PHASE 4: NEBULA SYNCHRONIZATION ===
 
-    Sync->>PiPrimary: GET API /teleport (Export config)
+    Sync->>PiPrimary: GET /api/teleporter (Export config)
     PiPrimary-->>Sync: Download configuration archive
-    Sync->>PiSecondary: POST API /teleport (Import config)
+    Sync->>PiSecondary: POST /api/teleporter (Import config)
     PiSecondary->>PiSecondary: Unpack, restart FTLDNS
     PiSecondary-->>Sync: Sync completed successfully
     Note over PiPrimary,PiSecondary: Both nodes are now 100% identical
@@ -140,8 +140,8 @@ graph TB
             P2["Secondary Pi-hole<br/>IP: .253 (Port 53 & 80)"]
         end
 
-        subgraph "🌐 Network: Bridge"
-            OS["Orbital Sync"]
+        subgraph "🔒 Network: pihole_sync (internal)"
+            OS["Nebula Sync"]
         end
 
         subgraph "📁 Persistent Storage (Bind Mounts)"
@@ -178,9 +178,10 @@ graph TB
 | Layer | Responsibility |
 |---|---|
 | **Macvlan Network** | Bypasses Docker's standard bridge NAT. Makes the Pi-hole containers appear as physical devices on your LAN with their own MAC addresses and IPs. |
-| **Core Engine (FTLDNS)** | Recursive resolution, rate limiting, query logging, and telnet/HTTP API. |
+| **Core Engine (FTLDNS)** | DNS resolution, rate limiting, query logging, web interface and REST API. |
+| **Sync Network** | Internal bridge shared by the three containers. A container on a regular bridge cannot reach macvlan IPs on its own host, so synchronization uses this private network. |
 | **Persistence (Volumes)** | Separated into `./primary` and `./secondary` directories. Stores SQLite databases (Gravity, query logs). |
-| **Orbital Sync** | Headless Node.js container acting as the HA orchestrator. Extracts backups from Primary and restores them on Secondary at the configured `SYNC_INTERVAL_MINUTES`. |
+| **Nebula Sync** | Lightweight container acting as the HA orchestrator. Exports the configuration from Primary and imports it on Secondary on the schedule set in `SYNC_CRON`. |
 
 ---
 
@@ -194,13 +195,12 @@ The sequence of events from `docker compose up` to a fully operational HA instan
 STEP 1: Compose parses the Macvlan configuration using your MACVLAN_PARENT_INTERFACE.
 STEP 2: Docker requests two specific IPs from your LAN subnet (PIHOLE_PRIMARY_IP and PIHOLE_SECONDARY_IP).
 STEP 3: Primary and Secondary containers boot up.
-        ├── s6-overlay init executes.
-        ├── WEBPASSWORD_PRIMARY and WEBPASSWORD_SECONDARY injected.
+        ├── WEBPASSWORD_PRIMARY and WEBPASSWORD_SECONDARY applied (FTLCONF_webserver_api_password).
         ├── FTLDNS starts on port 53 inside both containers.
-STEP 4: Orbital Sync container boots up.
+STEP 4: Nebula Sync container boots up.
         ├── Waits for both Pi-holes to report healthy via API.
         ├── Authenticates using both passwords.
-        ├── Executes the first full sync from Primary -> Secondary.
+        ├── Runs a full sync from Primary -> Secondary on every SYNC_CRON tick.
 STEP 5: Administrator configures router DHCP to point to both Macvlan IPs.
 ```
 
@@ -215,7 +215,7 @@ STEP 5: Administrator configures router DHCP to point to both Macvlan IPs.
 | `.env.example` | Template for HA secrets and network topology. Users copy to `.env` and fill in actual values. |
 | `.gitignore` | Excludes `.env`, IDE artifacts, and the auto-generated `primary/` and `secondary/` data directories. |
 | `primary/etc-pihole/` | Generated SQLite databases and configuration for the Master node. |
-| `secondary/etc-pihole/` | Replica configuration overwritten continuously by Orbital Sync. |
+| `secondary/etc-pihole/` | Replica configuration overwritten continuously by Nebula Sync. |
 
 ---
 
@@ -232,7 +232,7 @@ STEP 5: Administrator configures router DHCP to point to both Macvlan IPs.
 ```bash
 # 1. Clone the repository
 git clone git@github.com:Selio30/imagenesDocker.git
-cd imagenesDocker/Pi-Hole
+cd imagenesDocker/Redes_y_Seguridad/Pi-Hole
 
 # 2. Identify your physical network interface (e.g., eth0, ens18)
 make network-check
@@ -259,6 +259,19 @@ make logs-sync
 ### Router Configuration (Final Step)
 Log into your router's DHCP settings and change the Primary and Secondary DNS servers to the `PIHOLE_PRIMARY_IP` and `PIHOLE_SECONDARY_IP` you defined in `.env`.
 
+### Upgrading from a previous version of this stack
+
+Pi-hole v6 ignores `WEBPASSWORD`, and Orbital Sync was archived without v6 support.
+
+1. Export a backup of the Primary from **Settings → Teleporter**.
+2. In your `.env`, replace `SYNC_INTERVAL_MINUTES` with `SYNC_CRON`. Your passwords stay in the same variables.
+3. If you still have a v5 installation with your own files in `etc-dnsmasq.d/`, move those settings to the v6 web interface: the directory is no longer mounted.
+4. Recreate the stack and remove the old container:
+
+   ```bash
+   docker compose -p pihole-ha up -d --remove-orphans
+   ```
+
 ---
 
 ## Configuration Reference
@@ -274,7 +287,9 @@ Log into your router's DHCP settings and change the Primary and Secondary DNS se
 | `PIHOLE_PRIMARY_IP` | Fixed IP for the master node | `192.168.1.252` |
 | `PIHOLE_SECONDARY_IP` | Fixed IP for the fallback node | `192.168.1.253` |
 | `MACVLAN_PARENT_INTERFACE` | Host's physical network adapter | `eth0` / `ens18` |
-| `SYNC_INTERVAL_MINUTES` | How often Orbital Sync clones the config | `5` |
+| `SYNC_CRON` | When Nebula Sync clones the config (cron format) | `0 * * * *` |
+| `PIHOLE_TAG` | Pinned Pi-hole version | `2026.12.0` |
+| `NEBULA_SYNC_TAG` | Pinned Nebula Sync version | `v0.11.3` |
 
 ---
 
@@ -290,13 +305,13 @@ make up            # Start the services
 make down          # Gracefully stop and remove the containers
 make status        # Show container state and uptime
 make logs          # Tail logs for all containers
-make logs-sync     # Tail logs specifically for Orbital Sync
+make logs-sync     # Tail logs specifically for Nebula Sync
 make clean         # Stop containers and remove orphaned resources
 ```
 
 ### Operational Rule of Thumb
 
-> **NEVER MANUALLY EDIT THE SECONDARY PI-HOLE.** > The Secondary Pi-hole is a passive replica. Any whitelist, blacklist, or local DNS changes made via its web interface will be completely overwritten by Orbital Sync within `SYNC_INTERVAL_MINUTES`. **Always make changes on the Primary node.**
+> **NEVER MANUALLY EDIT THE SECONDARY PI-HOLE.** > The Secondary Pi-hole is a passive replica. Any whitelist, blacklist, or local DNS changes made via its web interface will be completely overwritten by Nebula Sync on the next `SYNC_CRON` run. **Always make changes on the Primary node.**
 
 ---
 
@@ -306,6 +321,6 @@ make clean         # Stop containers and remove orphaned resources
 
 ---
 
-*Last Updated: 2026-05-15*
-*Project Version: 2.0.0 (HA Topology)*
+*Last Updated: 2026-12-28*
+*Project Version: 3.0.0 (Pi-hole v6 + Nebula Sync)*
 *License: MIT*

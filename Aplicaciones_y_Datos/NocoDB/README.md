@@ -30,7 +30,7 @@ This repository provides a production-ready Docker Compose architecture for depl
 - Docker Compose v2.0 or higher
 - 4GB RAM minimum (8GB recommended)
 - 20GB available storage
-- Port 8080 available
+- Port 8080 available (configurable with `NOCODB_PORT`)
 
 ---
 
@@ -196,6 +196,7 @@ Redis Container Startup:
 | `README.md` | Complete technical documentation with Mermaid diagrams |
 | `Makefile` | Deployment automation commands (11 targets) |
 | `docker-compose.yml` | Container orchestration configuration (2 services) |
+| `.env.example` | Template for the optional settings |
 | `data/` | Bind-mounted directory for NocoDB application data |
 | `data/noco.db` | SQLite database file containing all project data |
 | `redis/` | Bind-mounted directory for Redis persistence |
@@ -208,16 +209,15 @@ Redis Container Startup:
 
 ```bash
 git clone git@github.com:Selio30/imagenesDocker.git
-cd imagenesDocker/NocoDB
+cd imagenesDocker/Aplicaciones_y_Datos/NocoDB
 ```
 
 ### 2. Configure Environment (Optional)
 
-Create a `.env` file in the project root:
+The stack works without a `.env` file. To change the port or set your own JWT secret, create one from the template:
 
 ```bash
-NC_TOOL_DIR=/usr/app/data
-NC_DB=sqlite
+cp .env.example .env
 ```
 
 ### 3. Deploy the Stack
@@ -247,15 +247,19 @@ make health
 |----------|-------------|---------|
 | `NC_TOOL_DIR` | Data storage directory | `/usr/app/data` |
 | `NC_REDIS_URL` | Connection string for Redis | `redis://redis:6379` |
-| `NC_DB` | Database type | `sqlite` |
+| `NC_AUTH_JWT_SECRET` | Key used to sign sessions | Generated on first start |
+| `NC_PUBLIC_URL` | Public address when behind a reverse proxy | — |
+| `NOCODB_PORT` | Host port for the web interface | `8080` |
 
 ### Port Mappings
 
 | Service | Host Port | Container Port | Protocol |
 |---------|----------|---------------|----------|
-| nocodb | 8080 | 8080 | HTTP |
+| nocodb | `127.0.0.1:8080` | 8080 | HTTP |
 
-**Security Note:** The port 8080 is exposed on all network interfaces by default (0.0.0.0). Ensure appropriate network-level firewalling is in place or place the service behind a reverse proxy for access control.
+**Security Note:** The port is bound to `127.0.0.1`, so NocoDB is only reachable from the host itself. Use a reverse proxy or an SSH tunnel to access it from another device.
+
+GLPI also uses port `8080` by default. Change one of them if both run on the same host.
 
 ### Directory Mounts
 
@@ -293,16 +297,13 @@ docker compose logs -f redis  # Redis logs only
 
 ### Accessing NocoDB
 
-Once deployed, access the application at: `http://localhost:8080` (or `http://<your-server-ip>:8080`)
+Once deployed, access the application at `http://localhost:8080` from the host, or through your reverse proxy.
 
 ## Security Considerations
 
-- **Network Exposure & Firewalling**: The NocoDB service (port 8080) is intentionally exposed on all network interfaces (`0.0.0.0`) to allow LAN access. **Appropriate network-level firewalling is strictly required**, or the service must be placed behind a reverse proxy to ensure access control.
+- **Network Exposure**: The web interface is bound to `127.0.0.1`. Place it behind a reverse proxy to publish it.
 - **Internal Cache**: Redis is not exposed to the host machine, mitigating external unauthorized access to the caching layer.
-- **Authentication**: Change the default JWT secret in production environments:
-  ```bash
-  export NC_AUTH_JWT_SECRET=$(openssl rand -hex 32)
-  ```
+- **Authentication**: To manage the JWT secret yourself, generate one with `openssl rand -hex 32` and set it as `NC_AUTH_JWT_SECRET` in `.env`. Changing it signs out every user.
 - **Encryption**: Implement TLS/SSL termination via reverse proxy (nginx, traefik).
 - **Maintenance**: Regularly update base images to latest stable versions.
 - **Secrets Management**: Store sensitive variables in a secure secrets manager.
@@ -342,7 +343,7 @@ make rebuild
 
 | Issue | Solution |
 |-------|----------|
-| Port 8080 already in use | Modify port mapping in `docker-compose.yml` |
+| Port 8080 already in use | Set another port in `NOCODB_PORT`, in `.env` |
 | Redis connection failure | Ensure Redis container starts before NocoDB |
 | Data persistence issues | Verify bind mount permissions |
 

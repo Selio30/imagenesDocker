@@ -15,7 +15,7 @@ NC := \033[0m
 
 help:
 	@echo "$(CYAN)=========================================="
-	@echo "🚀 PI-HOLE HA + ORBITAL SYNC"
+	@echo "🚀 PI-HOLE HA + NEBULA SYNC"
 	@echo "==========================================$(NC)"
 	@echo "$(CYAN)Comandos disponibles:$(NC)"
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  $(GREEN)%-18s$(NC) %s\n", $$1, $$2}'
@@ -40,8 +40,7 @@ check-env: ## Verifica que .env existe y las credenciales han sido configuradas
 
 init: check-env ## Crea carpetas y despliega
 	@echo "$(CYAN)Inicializando directorios...$(NC)"
-	@mkdir -p primary/etc-pihole primary/etc-dnsmasq.d
-	@mkdir -p secondary/etc-pihole secondary/etc-dnsmasq.d
+	@mkdir -p primary/etc-pihole secondary/etc-pihole
 	@echo "$(CYAN)Desplegando Pi-hole HA...$(NC)"
 	@docker compose -f $(COMPOSE_FILE) -p $(PROJECT_NAME) up -d
 	@echo "$(GREEN)✓ Stack HA desplegado$(NC)"
@@ -61,8 +60,8 @@ status: ## Muestra estado
 logs: ## Muestra logs generales
 	@docker compose -f $(COMPOSE_FILE) -p $(PROJECT_NAME) logs -f --tail=50
 
-logs-sync: ## Muestra logs solo de Orbital Sync
-	@docker compose -f $(COMPOSE_FILE) -p $(PROJECT_NAME) logs -f orbital-sync
+logs-sync: ## Muestra logs solo de Nebula Sync
+	@docker compose -f $(COMPOSE_FILE) -p $(PROJECT_NAME) logs -f nebula-sync
 
 clean: ## Detiene y borra contenedores huerfanos
 	@docker compose -f $(COMPOSE_FILE) -p $(PROJECT_NAME) down --remove-orphans

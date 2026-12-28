@@ -1,8 +1,6 @@
-version: "3.8"
-
 services:
   blocky:
-    image: spx01/blocky:${BLOCKY_VERSION:-latest}
+    image: spx01/blocky:${BLOCKY_VERSION:-v0.39.0}
     env_file:
       - .env
     ports:

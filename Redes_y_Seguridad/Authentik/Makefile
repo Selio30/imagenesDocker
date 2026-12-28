@@ -26,20 +26,23 @@ check-env: ## Verifica que .env existe y no tiene secretos por defecto o vacíos
 	fi
 	@if grep -q "CHANGE_ME" .env || grep -qE "^AUTHENTIK_SECRET_KEY=[[:space:]]*$$" .env || grep -qE "^PG_PASS=[[:space:]]*$$" .env; then \
 		echo "$(RED)❌ ERROR: El archivo .env contiene contraseñas por defecto o vacías.$(NC)"; \
-		echo "$(YELLOW)💡 Ejecuta 'make generate-secret' para crear/rotar claves seguras.$(NC)"; \
+		echo "$(YELLOW)💡 Ejecuta 'make generate-secret' para crear claves seguras.$(NC)"; \
 		exit 1; \
 	fi
 	@echo "$(GREEN)✓ Archivo .env validado.$(NC)"
 
-ggenerate-secret: ## Genera claves criptográficas, las inyecta y permite rotarlas
+generate-secret: ## Genera las claves que falten en .env sin tocar las que ya tienen valor
 	@if [ ! -f .env ]; then cp .env.example .env; fi
-	@echo "$(CYAN)Generando (o rotando) secretos seguros...$(NC)"
-	@SECRET_KEY=$$(openssl rand -base64 36 | tr -d '\n' | sed 's/[\/&]/\\&/g'); \
-	DB_PASS=$$(openssl rand -base64 24 | tr -d '\n' | sed 's/[\/&]/\\&/g'); \
-	sed -i.bak "s/^AUTHENTIK_SECRET_KEY=.*/AUTHENTIK_SECRET_KEY=$$SECRET_KEY/" .env; \
-	sed -i.bak "s/^PG_PASS=.*/PG_PASS=$$DB_PASS/" .env; \
-	rm -f .env.bak
-	@echo "$(GREEN)✓ Secretos criptográficos inyectados en .env$(NC)"
+	@echo "$(CYAN)Generando secretos seguros...$(NC)"
+	@for var in AUTHENTIK_SECRET_KEY PG_PASS; do \
+		if grep -qE "^$$var=(CHANGE_ME.*|[[:space:]]*)$$" .env; then \
+			value=$$(openssl rand -base64 48 | tr -d '\n' | tr '/+' '_-'); \
+			sed "s|^$$var=.*|$$var=$$value|" .env > .env.tmp && mv .env.tmp .env; \
+			echo "$(GREEN)✓ $$var generado$(NC)"; \
+		else \
+			echo "$(YELLOW)• $$var ya tiene valor: no se cambia$(NC)"; \
+		fi; \
+	done
 
 init: check-env ## Inicializa el despliegue
 	@echo "$(CYAN)Desplegando infraestructura de Authentik...$(NC)"
@@ -55,7 +58,7 @@ down: ## Detiene los contenedores
 restart: ## Reinicia el servicio
 	@docker compose -f $(COMPOSE_FILE) -p $(PROJECT_NAME) restart
 
-status: ## Muestra estado de salud de la BD, Redis, Web y Worker
+status: ## Muestra estado de salud de la BD, Web y Worker
 	@docker compose -f $(COMPOSE_FILE) -p $(PROJECT_NAME) ps
 
 logs: ## Muestra logs del servidor HTTP

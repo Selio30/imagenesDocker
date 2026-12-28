@@ -8,7 +8,7 @@
 
 - **Zero-trust SSO** — Centralised authentication across any application with OAuth2/OIDC, SAML, and LDAP protocols.
 - **Hardened by default** — All services bind to loopback (`127.0.0.1`); exposure requires an explicit reverse proxy.
-- **Health-aware orchestration** — Every container carries a custom healthcheck; PostgreSQL and Redis dependencies gate the server and worker startup.
+- **Health-aware orchestration** — Every container carries a custom healthcheck; PostgreSQL gates the server and worker startup.
 - **Cryptographic secret bootstrapping** — One-command generation of `AUTHENTIK_SECRET_KEY` and `PG_PASS` via `openssl rand`.
 - **Privacy-first** — Telemetry and update checks disabled by default.
 - **Immutable tag pinning** — Authentik version pinned to a specific release to prevent accidental drift.
@@ -21,9 +21,8 @@
 
 | Component | Technology | Version |
 |---|---|---|
-| Identity Provider | [goauthentik/server](https://github.com/goauthentik/authentik) | `2026.2.3` |
+| Identity Provider | [goauthentik/server](https://github.com/goauthentik/authentik) | `2026.11.1` |
 | Database | PostgreSQL (Alpine) | `16` |
-| Cache / Broker | Redis (Alpine) | `7` |
 | Container Runtime | Docker Compose | v2 |
 | Automation | GNU Make | — |
 
@@ -52,11 +51,10 @@ flowchart LR
     J --> K["Application Session<br/>User granted access"]
     I -->|"Denied"| L["Access Denied<br/>Return error / redirect"]
 
-    C <--> M[("PostgreSQL 16<br/>Users, policies, events")]
-    C <--> N[("Redis 7<br/>Sessions, rate limits, caches")]
+    C <--> M[("PostgreSQL 16<br/>Users, policies, events,<br/>sessions, cache, tasks")]
 
     O["Authentik Worker"] -->|"Async: email, LDAP sync, blueprints"| M
-    O -->|"Task queue"| N
+    O -->|"Task queue"| M
     O -->|"Outpost lifecycle"| P["Docker Socket<br/>/var/run/docker.sock"]
 
     style A fill:#4a90d9,color:#fff
@@ -83,7 +81,6 @@ sequenceDiagram
     participant U as User / Browser
     participant RP as Reverse Proxy
     participant AS as Authentik Server
-    participant R as Redis
     participant P as PostgreSQL
     participant W as Authentik Worker
     participant D as Docker Socket
@@ -92,12 +89,8 @@ sequenceDiagram
 
     U->>RP: GET /application/login
     RP->>AS: Forward request (127.0.0.1:9000)
-    AS->>R: Load flow definition (cache)
-    alt Cache miss
-        AS->>P: SELECT flow, stages, policies
-        P-->>AS: Flow blueprint
-        AS->>R: SET flow cache
-    end
+    AS->>P: SELECT flow, stages, policies
+    P-->>AS: Flow blueprint
 
     AS-->>U: Serve login form (password stage)
     U->>AS: POST credentials
@@ -113,8 +106,7 @@ sequenceDiagram
         P-->>AS: Access decision
     end
 
-    AS->>R: SET session token (TTL)
-    AS->>R: SET rate-limit counter (INCR)
+    AS->>P: Store session
 
     AS-->>U: 302 Redirect to application with auth code
     U->>AS: POST /token (exchange code)
@@ -123,7 +115,7 @@ sequenceDiagram
 
     Note over W,D: Background tasks (async)
 
-    W->>R: BLPOP task queue
+    W->>P: Fetch pending tasks
     W->>D: GET /outposts (if proxy update needed)
     D-->>W: Outpost list
     W->>P: UPDATE outpost state
@@ -134,12 +126,12 @@ sequenceDiagram
 ### Critical Path — Authentication Sequence
 
 1. The user requests a protected resource; the reverse proxy forwards to the Authentik server.
-2. The server loads the flow blueprint from Redis cache or PostgreSQL.
+2. The server loads the flow blueprint from PostgreSQL.
 3. The user completes one or more stages (password → optional MFA).
 4. The policy engine evaluates rules against the authenticated user and requested scope.
-5. On success, tokens are issued and a session is stored in Redis.
+5. On success, tokens are issued and a session is stored in PostgreSQL.
 6. Every authentication event is persisted to PostgreSQL for audit logging.
-7. The worker continuously consumes tasks from Redis — managing outposts, sending emails, syncing directories.
+7. The worker continuously consumes tasks from PostgreSQL — managing outposts, sending emails, syncing directories.
 
 ---
 
@@ -153,8 +145,7 @@ C4Context
     System_Boundary(infra, "Docker Host") {
         System(reverseproxy, "Reverse Proxy", "Nginx, Traefik, or Caddy\nTerminates TLS, routes to :9000")
         System(authentik, "Authentik Server", "OAuth2/OIDC/SAML provider\nFlows, policies, token issuance")
-        SystemDb(postgres, "PostgreSQL 16", "Identity store\nPolicies, events, blueprints")
-        SystemDb(redis, "Redis 7", "Session cache\nTask queue, rate-limiter")
+        SystemDb(postgres, "PostgreSQL 16", "Identity store\nPolicies, events, sessions, tasks")
         System(worker, "Authentik Worker", "Background jobs\nAsync task executor")
         System(docker, "Docker Socket", "Outpost management")
     }
@@ -164,9 +155,7 @@ C4Context
     Rel(user, reverseproxy, "HTTPS requests")
     Rel(reverseproxy, authentik, "HTTP (127.0.0.1:9000)")
     Rel(authentik, postgres, "JDBC (read/write)")
-    Rel(authentik, redis, "RESP (cache/queue)")
     Rel(worker, postgres, "JDBC (async)")
-    Rel(worker, redis, "RESP (task broker)")
     Rel(worker, docker, "UNIX socket (outposts)")
     Rel(authentik, app, "OAuth2 / SAML assertions")
 ```
@@ -177,15 +166,12 @@ C4Container
 
     Container_Boundary(compose, "Docker Compose Stack") {
         Container(pg, "PostgreSQL", "postgres:16-alpine", "Persistent identity store. Healthcheck: pg_isready")
-        Container(rd, "Redis", "redis:7-alpine", "In-memory cache + message broker. Healthcheck: redis-cli ping")
-        Container(srv, "Authentik Server", "ghcr.io/goauthentik/server:2026.2.3", "HTTP server. Ports 9000/9443 loopback. Healthcheck: wget :9000")
-        Container(wrk, "Authentik Worker", "ghcr.io/goauthentik/server:2026.2.3", "Background task processor. User: root (docker.sock). Healthcheck: process grep")
+        Container(srv, "Authentik Server", "ghcr.io/goauthentik/server:2026.11.1", "HTTP server. Ports 9000/9443 loopback. Healthcheck: ak healthcheck")
+        Container(wrk, "Authentik Worker", "ghcr.io/goauthentik/server:2026.11.1", "Background task processor. User: root (docker.sock). Healthcheck: ak healthcheck")
     }
 
     Rel(srv, pg, "AUTHENTIK_POSTGRESQL__*")
-    Rel(srv, rd, "AUTHENTIK_REDIS__HOST")
     Rel(wrk, pg, "Read/write")
-    Rel(wrk, rd, "Task broker")
 ```
 
 ### Dependency Graph
@@ -196,7 +182,6 @@ graph BT
         SRV["server<br/>:9000 :9443"]
         WRK["worker<br/>user: root"]
         PG["postgresql<br/>postgres:16-alpine"]
-        RD["redis<br/>redis:7-alpine"]
     end
 
     RP["Reverse Proxy<br/>(Outside stack)"]
@@ -204,9 +189,7 @@ graph BT
     DS["Docker Socket<br/>/var/run/docker.sock"]
 
     SRV -->|depends_on:<br/>condition: healthy| PG
-    SRV -->|depends_on:<br/>condition: healthy| RD
     WRK -->|depends_on:<br/>condition: healthy| PG
-    WRK -->|depends_on:<br/>condition: healthy| RD
     WRK -.->|bind mount| DS
     RP -->|routes to| SRV
     SRV -.->|OIDC / SAML| APP
@@ -222,17 +205,8 @@ Since this project consumes **pre-built images** from registries, no local `Dock
 
 ```
 1. docker compose pull
-   ├── Pull ghcr.io/goauthentik/server:2026.2.3
-   │   ├── Base OS layer (Alpine Linux)
-   │   ├── Python runtime layer (3.12)
-   │   ├── Django + Celery + dependencies layer
-   │   └── Authentik application layer
-   ├── Pull postgres:16-alpine
-   │   ├── Alpine base layer
-   │   └── PostgreSQL engine + extensions layer
-   └── Pull redis:7-alpine
-       ├── Alpine base layer
-       └── Redis server + modules layer
+   ├── Pull ghcr.io/goauthentik/server:2026.11.1
+   └── Pull postgres:16-alpine
 
 2. docker compose up -d
    ├── Create default bridge network (authentik_default)
@@ -240,7 +214,7 @@ Since this project consumes **pre-built images** from registries, no local `Dock
    └── Start containers in dependency order
 ```
 
-> **Note:** Tag `2026.2.3` is immutable. The `AUTHENTIK_TAG` variable can be changed in `.env` to upgrade or downgrade. Always review [release notes](https://docs.goauthentik.io/docs/releases/) before bumping.
+> **Note:** Tag `2026.11.1` is immutable. The `AUTHENTIK_TAG` variable can be changed in `.env` to upgrade; downgrading is not supported. Always review [release notes](https://docs.goauthentik.io/docs/releases/) before bumping.
 
 ### b. Runtime Process
 
@@ -251,34 +225,27 @@ Since this project consumes **pre-built images** from registries, no local `Dock
 │                                                  │
 │  1. Docker Engine creates                        │
 │     └── Network namespace                        │
-│     └── Mount volumes (media, certs, templates)  │
+│     └── Mount volumes (storage, certs, templates)│
 │     └── Set environment variables                │
 │                                                  │
 │  2. PostgreSQL (PID 1)                           │
 │     ├── pg_isready? ← loop until healthy         │
 │     └── Accept connections on :5432              │
 │                                                  │
-│  3. Redis (PID 1)                                │
-│     ├── redis-cli ping? ← loop until PONG        │
-│     └── Accept connections on :6379              │
-│                                                  │
-│  4. Authentik Server (PID 1)                     │
+│  3. Authentik Server (PID 1)                     │
 │     ├── Read .env / environment variables        │
-│     ├── Wait for PostgreSQL (django checks)      │
-│     ├── Wait for Redis                           │
+│     ├── Wait for PostgreSQL                      │
 │     ├── Run database migrations (if needed)      │
-│     ├── Apply blueprints (default flows, stages) │
-│     └── Start gunicorn on :9000 (HTTP)           │
-│     └── wget :9000/ ← healthcheck (60s delay)    │
+│     └── Serve HTTP on :9000 and HTTPS on :9443   │
+│     └── ak healthcheck (60s delay)               │
 │                                                  │
-│  5. Authentik Worker (PID 1)                     │
-│     ├── Connect to Redis (task broker)           │
-│     ├── Connect to PostgreSQL (data access)      │
+│  4. Authentik Worker (PID 1)                     │
+│     ├── Connect to PostgreSQL (data and tasks)   │
 │     ├── Mount Docker socket for outposts         │
-│     └── Start Celery worker (task consumer)      │
-│     └── ps | grep worker ← healthcheck (30s)     │
+│     └── Apply blueprints (default flows, stages) │
+│     └── ak healthcheck (30s delay)               │
 │                                                  │
-│  6. All healthy → Stack ready for traffic        │
+│  5. All healthy → Stack ready for traffic        │
 │                                                  │
 └────────────────────────────────────────────────┘
 ```
@@ -290,9 +257,8 @@ Each service will be restarted by Docker if its healthcheck fails repeatedly:
 | Service | Check Method | Start Period | Interval | Retries |
 |---|---|---|---|---|
 | PostgreSQL | `pg_isready -d $POSTGRES_DB -U $POSTGRES_USER` | 20s | 30s | 5 |
-| Redis | `redis-cli ping | grep PONG` | 20s | 30s | 5 |
-| Authentik Server | `wget -q -O /dev/null http://127.0.0.1:9000/` | 60s | 30s | 5 |
-| Authentik Worker | `ps aux | grep -q 'authentik.*worker'` | 30s | 30s | 5 |
+| Authentik Server | `ak healthcheck` | 60s | 30s | 5 |
+| Authentik Worker | `ak healthcheck` | 30s | 30s | 5 |
 
 ---
 
@@ -300,14 +266,13 @@ Each service will be restarted by Docker if its healthcheck fails repeatedly:
 
 | File / Directory | Purpose |
 |---|---|
-| `docker-compose.yml` | **Service orchestration** — defines 4 containers (postgresql, redis, server, worker), their healthchecks, volumes, environment, port bindings, and dependency ordering |
+| `docker-compose.yml` | **Service orchestration** — defines 3 containers (postgresql, server, worker), their healthchecks, volumes, environment, port bindings, and dependency ordering |
 | `Makefile` | **Automation layer** — wraps `docker compose` with targets: `init`, `up`, `down`, `logs`, `status`, `generate-secret`, `check-env`, `clean` |
 | `.env.example` | **Configuration template** — documents every environment variable with placeholders; checked into version control as a reference |
 | `.env` | **Actual secrets and config** — generated from `.env.example` via `make generate-secret`; excluded from git by `.gitignore` |
 | `.gitignore` | **Version control exclusions** — ignores `.env`, `data/` (persistent volumes), `*.log`, `.DS_Store` |
 | `data/database/` | **PostgreSQL data directory** — created at runtime; contains all identity records, policies, event logs, and blueprints |
-| `data/redis/` | **Redis append-only file (AOF)** — created at runtime; persists session and task data across restarts |
-| `data/media/` | **Uploaded media** — user avatars, branding assets, file uploads from flows |
+| `data/storage/` | **Uploaded files** — mounted at `/data`; `data/storage/media/` holds avatars, icons and branding assets |
 | `data/certs/` | **Custom TLS certificates** — mounted into the worker for outpost communication |
 | `data/custom-templates/` | **Custom email/branding templates** — mounted into both server and worker for flow stage rendering and email dispatch |
 
@@ -339,12 +304,29 @@ make init
 make status
 ```
 
-The initial admin credentials are displayed in the server logs after the first startup:
+The first start prepares the database and can take a few minutes. When `make status` shows every service as healthy, open `http://localhost:9000/if/flow/initial-setup/` and set the password of the `akadmin` user.
 
-```bash
-make logs
-# Look for: "admin: authentik / <auto-generated-password>"
-```
+### Upgrading from a previous version of this stack
+
+This stack no longer uses Redis (authentik dropped it in 2025.10) and stores uploads in `/data` (since 2025.12).
+
+1. Back up the database:
+
+   ```bash
+   docker compose -p authentik-sso exec -T postgresql pg_dump -U authentik authentik > authentik_backup.sql
+   ```
+
+2. **Before stopping anything**, copy the uploaded files out of the running container. The previous compose file did not mount `/data`, so anything uploaded since 2025.12 may exist only inside it:
+
+   ```bash
+   mkdir -p data/storage/media
+   docker compose -p authentik-sso cp server:/data/. data/storage/
+   cp -rn data/media/. data/storage/media/
+   make down
+   ```
+
+3. Raise `AUTHENTIK_TAG` in your `.env` one release at a time, starting the stack and waiting for it to be healthy at each step. authentik does not support skipping major releases or downgrading.
+4. Remove the old Redis container with `docker compose -p authentik-sso up -d --remove-orphans`. The `data/redis/` directory is no longer used.
 
 ---
 
@@ -354,7 +336,7 @@ make logs
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `AUTHENTIK_TAG` | No | `2026.2.3` | Pin Authentik image version |
+| `AUTHENTIK_TAG` | No | `2026.11.1` | Pin Authentik image version |
 | `AUTHENTIK_SECRET_KEY` | **Yes** | — | Cryptographic signing key (32+ chars, base64) |
 | `AUTHENTIK_ERROR_REPORTING__ENABLED` | No | `false` | Disable Sentry telemetry |
 | `AUTHENTIK_DISABLE_UPDATE_CHECK` | No | `true` | Disable update availability checks |
@@ -384,7 +366,7 @@ make generate-secret
 |---|---|
 | `make help` | Display available targets |
 | `make check-env` | Validate that `.env` exists and contains no default placeholders |
-| `make generate-secret` | Generate cryptographically secure secrets and inject them into `.env` |
+| `make generate-secret` | Fill in the missing secrets in `.env`; existing values are never overwritten |
 | `make init` | Initialise the full stack (`check-env` → `docker compose up -d`) |
 | `make up` | Start all services (alias for `docker compose up -d`) |
 | `make down` | Stop all services |
@@ -411,7 +393,7 @@ docker compose -p authentik-sso ps
 ## Security Considerations
 
 - **Loopback binding** — Ports `9000` and `9443` are bound to `127.0.0.1` only. A reverse proxy (Nginx, Traefik, Caddy) **must** sit in front to terminate TLS and expose the service externally.
-- **Secret rotation** — Rotate `AUTHENTIK_SECRET_KEY` and `PG_PASS` periodically. Regenerate with `make generate-secret`, then restart the stack.
+- **Secret rotation** — `PG_PASS` is only applied when the database is created. To change it later, first run `ALTER USER authentik WITH PASSWORD '...'` in PostgreSQL, then update `.env` and restart. To rotate `AUTHENTIK_SECRET_KEY`, replace its value in `.env` and restart; this signs out every user.
 - **Worker privileges** — The worker runs as `root` to mount the Docker socket for outpost auto-discovery. In environments where outpost management is not needed, the `user: root` line and the `docker.sock` volume mount can be removed.
 - **Healthchecks** — Every service implements a healthcheck. A failing healthcheck means Docker will not route traffic to that instance (when combined with a load balancer) and will eventually restart the container.
 

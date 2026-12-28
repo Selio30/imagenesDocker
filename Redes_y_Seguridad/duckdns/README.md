@@ -52,7 +52,7 @@ A lightweight, production-ready solution for automating DuckDNS subdomain IP upd
 1. **Clone the repository**
    ```bash
    git clone git@github.com:Selio30/imagenesDocker.git
-   cd imagenesDocker/duckdns
+   cd imagenesDocker/Redes_y_Seguridad/duckdns
    ```
 
 2. **Initialize environment**

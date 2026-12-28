@@ -8,11 +8,11 @@ Production-ready deployment of **Portainer Community Edition** that provides a u
 
 - **Visual Container Management** — Full lifecycle control (start, stop, restart, remove, inspect) without CLI dependence.
 - **Full Orchestration Socket** — Mounted with Read/Write access, allowing Portainer to deploy new Compose stacks and manage the full container lifecycle directly from the UI.
-- **Automatic SSL Termination** — Self-signed certificate generation on first boot; HTTPS exposed on a non-standard port and bound to localhost (`127.0.0.1`) by default to prevent unauthorized public bootstrapping.
+- **Automatic SSL Termination** — Self-signed certificate generation on first boot; HTTPS exposed on a non-standard port (`19443`), reachable from the LAN.
 - **No-New-Privileges Hardening** — Container runs with `security_opt: no-new-privileges:true`, preventing privilege escalation via kernel vulnerabilities.
 - **Atomic Lifecycle Automation** — Full `Makefile` with idempotent targets for init, up, down, restart, logs, status, and clean operations.
 - **Persistent State** — BoltDB-backed database (`portainer.db`) and Chisel encryption keys survive container recreations via bind-mounted volume.
-- **Edge Agent Ready** — Chisel reverse tunnelling enabled by default; uncomment the edge port mapping (`127.0.0.1:18000:8000`) to register remote Edge endpoints safely.
+- **Edge Agent Ready** — Chisel reverse tunnelling enabled by default; uncomment the edge port mapping (`18000:8000`) to register remote Edge endpoints.
 
 ---
 
@@ -36,7 +36,7 @@ High-level request flow from the moment an administrator opens the browser to th
 
 ```mermaid
 flowchart TD
-    A["👤 Administrator<br/>Opens Browser (via SSH Tunnel)"] --> B["🌐 HTTPS Request<br/>https://localhost:19443"]
+    A["👤 Administrator<br/>Opens Browser"] --> B["🌐 HTTPS Request<br/>https://server-ip:19443"]
     B --> C{"Portainer CE<br/>TLS Termination"}
     C -->|"Self-signed cert<br/>accepted"| D["🔐 Authentication<br/>JWT Challenge"]
     D -->|"Valid credentials"| E["✅ Session Established<br/>JWT Token Issued"]
@@ -84,7 +84,7 @@ sequenceDiagram
 
     Note over Admin,Edge: === PHASE 1: BOOTSTRAP & AUTHENTICATION ===
 
-    Admin->>Browser: Navigate to https://localhost:19443
+    Admin->>Browser: Navigate to https://server-ip:19443
     Browser->>Portainer: TCP Connect (port 9443)
     Portainer-->>Browser: TLS Server Hello (self-signed cert)
     Browser-->>Portainer: TLS established
@@ -240,7 +240,7 @@ STEP 5: Portainer bootstrap sequence:
         ├── 5f. Start HTTPS server (port 9443, web UI + API)
         └── 5g. Start Chisel tunnel listener (port 8000, if configured)
 STEP 6: Healthcheck passes → Docker marks container as "healthy"
-STEP 7: Web UI available at https://localhost:19443
+STEP 7: Web UI available at https://<server-ip>:19443
 ```
 
 ---
@@ -271,14 +271,14 @@ STEP 7: Web UI available at https://localhost:19443
 - Docker Engine ≥ 24.0
 - Docker Compose V2 (`docker compose` plugin)
 - GNU Make
-- Port `19443` available on the host (bound to localhost)
+- Port `19443` available on the host
 
 ### Quick Start
 
 ```bash
 # Clone the repository
 git clone git@github.com:Selio30/imagenesDocker.git
-cd imagenesDocker/Portainer
+cd imagenesDocker/Gestion_e_Infraestructura/Portainer
 
 # Deploy the stack (creates data/ directory, pulls image, starts container)
 make init
@@ -297,7 +297,7 @@ mkdir -p data
 docker compose -f docker-compose.yml -p portainer up -d
 ```
 
-The web UI is available at **`https://localhost:19443`**. Due to the security binding, you must access this via an SSH tunnel (`ssh -L 19443:localhost:19443 user@server_ip`) or a reverse proxy. On first access, Portainer prompts for an administrator password.
+The web UI is available at **`https://<server-ip>:19443`**. Open it right after deploying: whoever gets there first creates the administrator account.
 
 ---
 
@@ -309,12 +309,12 @@ This deployment uses **no `.env` file** — all configuration is self-contained 
 
 | Parameter | File Location | Default | Description |
 |---|---|---|---|
-| `PORTAINER_HTTPS_PORT` | `docker-compose.yml:13` | `127.0.0.1:19443:9443` | Host port for HTTPS web UI, locked to localhost |
-| `PORTAINER_EDGE_PORT` | `docker-compose.yml:14` | `127.0.0.1:18000:8000` (commented) | Host port for Edge reverse tunnelling |
+| `PORTAINER_HTTPS_PORT` | `docker-compose.yml:13` | `19443:9443` | Host port for HTTPS web UI, reachable from the LAN |
+| `PORTAINER_EDGE_PORT` | `docker-compose.yml:14` | `18000:8000` (commented) | Host port for Edge reverse tunnelling |
 | `TZ` | `docker-compose.yml:9` | Host `/etc/localtime` | Timezone synchronization via bind mount |
 | `PORTAINER_DATA` | `docker-compose.yml:11` | `./data:/data` | Persistent data directory |
 
-> **Security Note:** By default, this deployment binds the UI to `127.0.0.1` to prevent unauthorized initialization. To access the UI remotely without an SSH tunnel, you must place a reverse proxy (e.g., Nginx Proxy Manager, Traefik) in front of it.
+> **Security Note:** Port `19443` listens on every network interface, and Portainer controls Docker with full access to the host. Never forward this port to the Internet. To restrict it to the host itself, use `127.0.0.1:19443:9443` in `docker-compose.yml` and connect through a reverse proxy or an SSH tunnel (`ssh -L 19443:localhost:19443 user@server_ip`).
 
 ### Makefile Reference
 

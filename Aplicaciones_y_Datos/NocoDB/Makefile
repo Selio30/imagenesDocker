@@ -23,7 +23,7 @@ init:
 install: init
 	@echo "Installing NocoDB stack..."
 	@docker compose up -d
-	@echo "Installation complete. Access NocoDB at http://localhost:8080"
+	@echo "Installation complete. Access NocoDB at http://$$(docker compose port nocodb 8080)"
 
 start:
 	@docker compose up -d
@@ -59,4 +59,4 @@ rebuild:
 	@echo "Rebuild complete"
 
 health:
-	@curl -sf http://localhost:8080/api/v1/version > /dev/null && echo "Service is healthy" || (echo "Service is unreachable" && exit 1)
+	@curl -sf "http://$$(docker compose port nocodb 8080)/api/v1/health" > /dev/null && echo "Service is healthy" || (echo "Service is unreachable" && exit 1)
